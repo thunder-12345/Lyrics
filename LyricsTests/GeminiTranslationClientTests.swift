@@ -10,7 +10,7 @@ final class GeminiTranslationClientTests: XCTestCase {
     }
 
     private func makeClient(apiKey: String = "test-key") -> GeminiTranslationClient {
-        GeminiTranslationClient(session: URLProtocolStub.makeSession(), apiKeyProvider: { apiKey })
+        GeminiTranslationClient(session: URLProtocolStub.makeSession(), finalRetryDelay: .zero, apiKeyProvider: { apiKey })
     }
 
     private func geminiResponseBody(translated: [String]) -> Data {
@@ -61,16 +61,87 @@ final class GeminiTranslationClientTests: XCTestCase {
         }
     }
 
-    func testThrowsInvalidResponseOnNon200Status() async throws {
-        URLProtocolStub.requestHandler = { _ in (500, Data()) }
-        let client = makeClient()
-
+    private func error(from client: GeminiTranslationClient) async -> GeminiTranslationError? {
         do {
             _ = try await client.translate(segments: ["hello"])
-            XCTFail("Expected GeminiTranslationError.invalidResponse")
-        } catch GeminiTranslationError.invalidResponse {
-            // expected
+            return nil
+        } catch {
+            return error as? GeminiTranslationError
         }
+    }
+
+    func testFallsBackToAnotherModelWhenThePrimaryIsOverloaded() async throws {
+        var urls: [String] = []
+        URLProtocolStub.requestHandler = { request in
+            urls.append(request.url!.path)
+            return urls.count == 1 ? (503, Data()) : (200, self.geminiResponseBody(translated: ["hola"]))
+        }
+
+        let result = try await makeClient().translate(segments: ["hello"])
+
+        XCTAssertEqual(result, ["hola"])
+        XCTAssertEqual(urls.count, 2)
+        XCTAssertNotEqual(urls.first, urls.last)
+    }
+
+    func testFallsBackWhenThePrimaryTimesOut() async throws {
+        var calls = 0
+        URLProtocolStub.requestHandler = { _ in
+            calls += 1
+            if calls == 1 { throw URLError(.timedOut) }
+            return (200, self.geminiResponseBody(translated: ["hola"]))
+        }
+
+        let result = try await makeClient().translate(segments: ["hello"])
+
+        XCTAssertEqual(result, ["hola"])
+    }
+
+    func testReportsStatusAndMessageAfterEveryAttemptFails() async throws {
+        var calls = 0
+        URLProtocolStub.requestHandler = { _ in
+            calls += 1
+            return (503, Data(#"{"error":{"code":503,"message":"high demand"}}"#.utf8))
+        }
+
+        let error = await error(from: makeClient())
+
+        guard case .service(status: 503, message: "high demand") = error else {
+            return XCTFail("Unexpected error: \(String(describing: error))")
+        }
+        XCTAssertEqual(calls, 3)
+        XCTAssertTrue(error?.errorDescription?.contains("overloaded") == true)
+    }
+
+    func testDoesNotRetryARejectedKey() async throws {
+        var calls = 0
+        URLProtocolStub.requestHandler = { _ in calls += 1; return (403, Data()) }
+
+        let error = await error(from: makeClient())
+
+        guard case .service(status: 403, message: nil) = error else {
+            return XCTFail("Unexpected error: \(String(describing: error))")
+        }
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testReportsWhyAResponseWasBlocked() async throws {
+        for body in [#"{"promptFeedback":{"blockReason":"SAFETY"}}"#, #"{"candidates":[{"finishReason":"SAFETY"}]}"#] {
+            URLProtocolStub.requestHandler = { _ in (200, Data(body.utf8)) }
+            let error = await error(from: makeClient())
+            guard case .blocked(reason: "SAFETY") = error else {
+                return XCTFail("Unexpected error: \(String(describing: error))")
+            }
+        }
+    }
+
+    func testIgnoresThoughtPartsAndJoinsSplitText() async throws {
+        let body = #"{"candidates":[{"content":{"parts":[{"text":"hmm","thought":true},{"text":"[\"ho"},{"text":"la\"]"}]}}]}"#
+        URLProtocolStub.requestHandler = { _ in (200, Data(body.utf8)) }
+
+        let result = try await makeClient().translate(segments: ["hello"])
+
+        XCTAssertEqual(result, ["hola"])
     }
 
     func testThrowsInvalidResponseOnUnparseableBody() async throws {
