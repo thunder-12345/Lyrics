@@ -2,7 +2,7 @@ import Foundation
 import os
 
 enum TimingLogger {
-    private static let osLog = Logger(subsystem: "com.jayant.lyrics", category: "timing")
+    private static let osLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Lyrics", category: "timing")
 
     static func log(_ message: String) {
         osLog.notice("\(message, privacy: .public)")
@@ -21,7 +21,7 @@ final class DiagnosticLog {
 
     let fileURL: URL
     private let maxBytes: Int
-    private let queue = DispatchQueue(label: "com.jayant.lyrics.diagnostic-log", qos: .utility)
+    private let queue = DispatchQueue(label: "lyrics.diagnostic-log", qos: .utility)
     private let formatter = ISO8601DateFormatter()
 
     init(directory: URL? = nil, maxBytes: Int = 256 * 1024) {

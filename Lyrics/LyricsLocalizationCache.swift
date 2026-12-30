@@ -15,7 +15,7 @@ struct CachedLocalization: Codable {
 final class LyricsLocalizationCache {
     private let fileURL: URL
     private var store: [String: CachedLocalization] = [:]
-    private let ioQueue = DispatchQueue(label: "com.jayant.lyrics.localization-cache", qos: .utility)
+    private let ioQueue = DispatchQueue(label: "lyrics.localization-cache", qos: .utility)
 
     init(directory: URL? = nil) {
         let dir = directory
