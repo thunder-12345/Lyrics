@@ -14,26 +14,32 @@ Gist.
 ```
 Music app (Mac)
   -> macOS Now Playing (private MediaRemote API)
-  -> mac-relay/update_nowplaying.sh   polls every 0.25s via nowplaying-cli
-  -> private GitHub Gist              nowplaying.json, written on track change
+  -> mac-relay/update_nowplaying.sh   polls every 0.25s
+  -> private GitHub Gist              nowplaying.json, written on track change/seek/pause
   -> iPhone app                       polls the gist (1s, 0.25s in bursts)
        -> LRCLIB / Lyrics.ovh         synced lyrics, plain-text fallback
        -> Transliteration / Gemini    optional display modes
-  -> ActivityKit Live Activity        updated ~4x/sec by LyricsSyncEngine
+  -> ActivityKit Live Activity        updated on each line change
   -> CarPlay Dashboard                iOS surfaces the Live Activity itself
 ```
 
-1. **Mac relay** (`mac-relay/update_nowplaying.sh`) reads title, artist,
-   elapsed time, duration and playback rate with `nowplaying-cli`, and PATCHes
-   a private gist only when the track changes. A pause has to last about 5
-   seconds before it counts, so brief blips don't flash "Paused" on CarPlay.
+1. **Mac relay** (`mac-relay/nowplaying_relay.py`, launched by
+   `update_nowplaying.sh`) reads title, artist, position, duration and playback
+   rate through the helper library that ships with `nowplaying-cli`. (The CLI's
+   own `get elapsedTime` loses the reading's timestamp and prints 0.) It
+   PATCHes a private gist when the track changes, or when the position the
+   phone is extrapolating is off by more than 0.4s, e.g. after a seek. A pause
+   has to last about 5 seconds before it counts, so brief blips don't flash
+   "Paused" on CarPlay.
    It runs as a long-lived loop under launchd (`KeepAlive`), because
    `StartInterval` firings get coalesced by macOS and made new songs feel slow.
 2. **`NowPlayingGistClient`** polls the gist with an authenticated API request
    plus a cache-busting query parameter (GitHub caches unauthenticated and raw
    responses for a minute or more).
 3. **`LyricsSyncEngine`** detects track changes, fetches lyrics, and picks the
-   current line from the elapsed time, ticking every 0.25s.
+   current line from the elapsed time, ticking every 0.1s. The
+   **Lyrics timing** control in the app shifts lyrics earlier or later to
+   cover audio and display delays the app can't measure (Bluetooth, CarPlay).
 4. **LRCLIB** (free, no key) supplies synced lyrics. **Lyrics.ovh** (free, no
    key) is a plain-text fallback when LRCLIB has nothing for a track.
 5. **`SilentAudioKeepAlive`** loops a silent audio buffer under the `.playback`
@@ -136,6 +142,12 @@ files. XcodeGen picks up whole folders, so new files in `Lyrics/`,
 `LyricsWidget/` or `Shared/` need no `project.yml` change.
 
 ## Running tests
+
+Relay tests (no network, no Now Playing access):
+
+```bash
+python3 -m unittest discover -s mac-relay
+```
 
 `LyricsTests` covers everything that doesn't need a physical device or real
 network access: LRCLIB response parsing and synced-line lookup, the

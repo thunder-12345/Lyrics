@@ -39,15 +39,36 @@ final class LRCLIBClient {
         self.session = session
     }
 
-    func fetchLyrics(trackName: String, artistName: String) async throws -> LRCLyrics {
-        let cacheKey = "\(artistName.lowercased())::\(trackName.lowercased())"
+    /// Pass the duration when known: LRCLIB often has several recordings of a
+    /// song (radio edit, extended, live) whose line timings differ, and picks
+    /// one within ~2s of it. Falls back to any recording if none matches.
+    func fetchLyrics(trackName: String, artistName: String, duration: TimeInterval? = nil) async throws -> LRCLyrics {
+        let durationSeconds = duration.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
+        let cacheKey = "\(artistName.lowercased())::\(trackName.lowercased())::\(durationSeconds ?? 0)"
         if let cached = cache[cacheKey] { return cached }
+
+        let lyrics: LRCLyrics
+        if let durationSeconds,
+           let matched = try? await requestLyrics(trackName: trackName, artistName: artistName, duration: durationSeconds),
+           !matched.lines.isEmpty {
+            lyrics = matched
+        } else {
+            lyrics = try await requestLyrics(trackName: trackName, artistName: artistName, duration: nil)
+        }
+        cache[cacheKey] = lyrics
+        return lyrics
+    }
+
+    private func requestLyrics(trackName: String, artistName: String, duration: Int?) async throws -> LRCLyrics {
 
         var components = URLComponents(string: "https://lrclib.net/api/get")!
         components.queryItems = [
             URLQueryItem(name: "track_name", value: trackName),
             URLQueryItem(name: "artist_name", value: artistName)
         ]
+        if let duration {
+            components.queryItems?.append(URLQueryItem(name: "duration", value: String(duration)))
+        }
 
         guard let url = components.url else { throw LRCLIBError.invalidResponse }
         var request = URLRequest(url: url)
@@ -58,9 +79,7 @@ final class LRCLIBClient {
         guard http.statusCode == 200 else { throw LRCLIBError.notFound }
 
         let decoded = try JSONDecoder().decode(LRCLIBResponse.self, from: data)
-        let lyrics = Self.parse(decoded)
-        cache[cacheKey] = lyrics
-        return lyrics
+        return Self.parse(decoded)
     }
 
     private static func parse(_ response: LRCLIBResponse) -> LRCLyrics {

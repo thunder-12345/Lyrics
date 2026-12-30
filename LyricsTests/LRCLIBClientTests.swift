@@ -84,6 +84,28 @@ final class LRCLIBClientTests: XCTestCase {
         XCTAssertEqual(callCount, 1, "Second fetch with same track/artist (any case) should hit the cache, not the network")
     }
 
+    func testRequestsTheRecordingMatchingTheDuration() async throws {
+        let json = #"{"plainLyrics":null,"syncedLyrics":"[00:01.00]Line"}"#
+        URLProtocolStub.requestHandler = { _ in (200, Data(json.utf8)) }
+        let client = LRCLIBClient(session: URLProtocolStub.makeSession())
+
+        _ = try await client.fetchLyrics(trackName: "Song", artistName: "Artist", duration: 194.653)
+
+        XCTAssertTrue(URLProtocolStub.lastRequest?.url?.query?.contains("duration=195") == true)
+    }
+
+    func testFallsBackToAnyRecordingWhenNoneMatchesTheDuration() async throws {
+        let json = #"{"plainLyrics":null,"syncedLyrics":"[00:01.00]Line"}"#
+        URLProtocolStub.requestHandler = { request in
+            request.url?.query?.contains("duration=") == true ? (404, Data()) : (200, Data(json.utf8))
+        }
+        let client = LRCLIBClient(session: URLProtocolStub.makeSession())
+
+        let lyrics = try await client.fetchLyrics(trackName: "Song", artistName: "Artist", duration: 500)
+
+        XCTAssertEqual(lyrics.lines, [LRCLine(time: 1, text: "Line")])
+    }
+
     func testSendsTrackAndArtistAsQueryParameters() async throws {
         let json = """
         {"trackName":"Song","artistName":"Artist","plainLyrics":null,"syncedLyrics":null}

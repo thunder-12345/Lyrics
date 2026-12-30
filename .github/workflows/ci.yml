@@ -12,6 +12,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test Mac relay
+        run: /usr/bin/python3 -m unittest discover -s mac-relay
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

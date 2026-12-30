@@ -8,6 +8,7 @@ final class LyricsSyncEngine: ObservableObject {
     @Published var nextLine = ""
     @Published var isEnglishDetected = false
     @Published var isTranslating = false
+    @Published var localizationStatusText: String?
     @Published var displayMode: LyricsDisplayMode = LyricsSyncEngine.loadSavedDisplayMode() {
         didSet {
             UserDefaults.standard.set(displayMode.rawValue, forKey: Self.displayModeDefaultsKey)
@@ -24,6 +25,18 @@ final class LyricsSyncEngine: ObservableObject {
         }
     }
 
+    /// Seconds to shift lyrics by: positive shows them earlier, negative later.
+    /// Covers delays the app can't measure, like Bluetooth/CarPlay audio
+    /// buffering and how long iOS takes to redraw the Live Activity.
+    @Published var syncOffset: Double = UserDefaults.standard.double(forKey: LyricsSyncEngine.syncOffsetDefaultsKey) {
+        didSet {
+            UserDefaults.standard.set(syncOffset, forKey: Self.syncOffsetDefaultsKey)
+            pushCurrentLyrics()
+        }
+    }
+
+    static let syncOffsetRange = -5.0...5.0
+    private static let syncOffsetDefaultsKey = "com.jayant.lyrics.syncOffset"
     private static let displayModeDefaultsKey = "com.jayant.lyrics.displayMode"
 
     private static func loadSavedDisplayMode() -> LyricsDisplayMode {
@@ -33,20 +46,33 @@ final class LyricsSyncEngine: ObservableObject {
     }
 
     private let gistClient = NowPlayingGistClient()
-    private let lrclib = LRCLIBClient()
-    private let lyricsOvh = LyricsOvhClient()
+    private let lrclib: LRCLIBClient
+    private let lyricsOvh: LyricsOvhClient
     private let liveActivity = LiveActivityController()
-    private let localizationCache = LyricsLocalizationCache()
-    private let translator = GeminiTranslationClient()
+    private let localizationCache: LyricsLocalizationCache
+    private let translator: GeminiTranslationClient
+
+    init(
+        lrclib: LRCLIBClient = LRCLIBClient(),
+        lyricsOvh: LyricsOvhClient = LyricsOvhClient(),
+        localizationCache: LyricsLocalizationCache = LyricsLocalizationCache(),
+        translator: GeminiTranslationClient = GeminiTranslationClient()
+    ) {
+        self.lrclib = lrclib
+        self.lyricsOvh = lyricsOvh
+        self.localizationCache = localizationCache
+        self.translator = translator
+    }
+
     private var tickTimer: Timer?
     private var pollTimer: Timer?
     private var transliteratedLyrics: LRCLyrics?
     private var translatedLyrics: LRCLyrics?
     private var translationTask: Task<Void, Never>?
 
-    private var currentMatch: TrackMatch?
+    private(set) var currentMatch: TrackMatch?
     private var currentLyrics: LRCLyrics?
-    private var isPaused = true
+    private(set) var isPaused = true
     /// Tracks what was last actually pushed to the Live Activity so tick()
     /// can skip redundant calls. ActivityKit still has some update-rate
     /// tolerance for genuinely-changed content — this just avoids wasting
@@ -70,7 +96,7 @@ final class LyricsSyncEngine: ObservableObject {
     /// Hard cap on how long a burst can run, in case duration/elapsed data
     /// is stale or wrong and the expected track change never arrives.
     private let burstPollSafetyWindow: TimeInterval = 6
-    private var isBurstPolling = false
+    private(set) var isBurstPolling = false
     private var burstPollDeadline: Date?
     private var trackDetectedAt: Date?
     private var firstLyricPushLoggedForTrack: String?
@@ -85,7 +111,9 @@ final class LyricsSyncEngine: ObservableObject {
     func start(keepAlive: SilentAudioKeepAlive? = nil) {
         self.keepAlive = keepAlive
 
-        tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        // Each line shows up to one tick late, so keep this short. Ticks that
+        // don't change the line never reach ActivityKit.
+        tickTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
 
@@ -134,7 +162,7 @@ final class LyricsSyncEngine: ObservableObject {
         }
     }
 
-    private func handleFetchedTrack(_ fetched: TrackMatch?) {
+    func handleFetchedTrack(_ fetched: TrackMatch?) {
         let wasPaused = isPaused
 
         guard let fetched else {
@@ -151,6 +179,18 @@ final class LyricsSyncEngine: ObservableObject {
         isPaused = false
         let isSameTrack = fetched.trackName == currentMatch?.trackName && fetched.artistName == currentMatch?.artistName
 
+        if isSameTrack, fetched.positionIsExact == true {
+            // The relay rewrites the gist when the position jumps (seek,
+            // pause, buffering), so follow any newer reading. Older ones are
+            // stale or out-of-order responses.
+            if let current = currentMatch, fetched.matchedAt > current.matchedAt {
+                TimingLogger.log("position_corrected by=\(String(format: "%.3f", fetched.currentPlaybackPosition() - current.currentPlaybackPosition()))")
+                currentMatch = fetched
+            }
+            pausedAtPosition = nil
+            return
+        }
+
         if isSameTrack && !wasPaused {
             // Same track, was already playing — nothing changed, keep the
             // existing anchor rather than resetting position tracking.
@@ -158,8 +198,8 @@ final class LyricsSyncEngine: ObservableObject {
         }
 
         if isSameTrack && wasPaused {
-            // Resumed after a pause. Anchor from the position we froze at
-            // pause time, counting forward from now, instead of the fresh
+            // Resumed after a pause, without an exact position to go by.
+            // Anchor from the position we froze at pause time, counting forward from now, instead of the fresh
             // fetch's own elapsedSeconds -- that reading is unreliable
             // right at the pause/resume boundary and has been observed to
             // come back as 0, which would snap lyrics back to the start of
@@ -181,6 +221,7 @@ final class LyricsSyncEngine: ObservableObject {
         translationTask?.cancel()
         translationTask = nil
         isTranslating = false
+        localizationStatusText = nil
         transliteratedLyrics = nil
         translatedLyrics = nil
         isEnglishDetected = false
@@ -202,7 +243,11 @@ final class LyricsSyncEngine: ObservableObject {
             let lyricsStartedAt = Date()
             TimingLogger.log("lyrics_fetch_started track=\"\(fetched.trackName)\" artist=\"\(fetched.artistName)\"")
             do {
-                let lyrics = try await lrclib.fetchLyrics(trackName: fetched.trackName, artistName: fetched.artistName)
+                let lyrics = try await lrclib.fetchLyrics(
+                    trackName: fetched.trackName,
+                    artistName: fetched.artistName,
+                    duration: fetched.durationSeconds
+                )
                 if lyrics.lines.isEmpty && lyrics.plain == nil {
                     TimingLogger.log("lyrics_fetch_empty_fallback_started primary_ms=\(TimingLogger.elapsedMS(since: lyricsStartedAt))")
                     currentLyrics = try await fetchFallbackLyrics(match: fetched)
@@ -244,27 +289,63 @@ final class LyricsSyncEngine: ObservableObject {
     /// translate never spends Gemini quota.
     private func prepareLocalizations(match: TrackMatch, lyrics: LRCLyrics) {
         isEnglishDetected = detectIsEnglish(lyrics: lyrics)
-        guard !isEnglishDetected else { return }
+        guard !isEnglishDetected else {
+            localizationStatusText = "English detected; translation modes are disabled for this track."
+            if displayMode != .original {
+                displayMode = .original
+            }
+            return
+        }
+        localizationStatusText = nil
         loadOrComputeTransliteration(match: match, lyrics: lyrics)
         if displayMode == .translated || displayMode == .combined {
             triggerTranslationIfNeeded()
         }
     }
 
-    /// Permissive on purpose: only a confident English detection counts as
-    /// English. Anything else -- including "can't tell", which is common on
-    /// short lyric snippets or lines mixing in English words -- leaves the
-    /// Transliterated/Translated modes enabled rather than risk hiding a
-    /// genuinely useful feature on a false negative.
+    /// Permissive on purpose: only a reasonably strong English signal counts
+    /// as English. Lyrics are noisy for language detection (short repeated
+    /// lines, slang, names, ad libs), so pair NaturalLanguage's confidence
+    /// with a small word-signal fallback for obviously English tracks.
     private func detectIsEnglish(lyrics: LRCLyrics) -> Bool {
         let sampleText = lyrics.lines.isEmpty
             ? (lyrics.plain ?? "")
-            : lyrics.lines.prefix(20).map(\.text).joined(separator: "\n")
+            : lyrics.lines.prefix(40).map(\.text).joined(separator: "\n")
         guard !sampleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
 
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(sampleText)
-        return recognizer.dominantLanguage == .english
+        let hypotheses = recognizer.languageHypotheses(withMaximum: 3)
+        let englishConfidence = hypotheses[.english, default: 0]
+        if englishConfidence >= 0.35 || recognizer.dominantLanguage == .english {
+            return true
+        }
+
+        return hasEnglishWordSignal(sampleText)
+    }
+
+    private func hasEnglishWordSignal(_ text: String) -> Bool {
+        let words = text
+            .lowercased()
+            .split { character in
+                !(character.isLetter || character == "'")
+            }
+            .map(String.init)
+
+        guard words.count >= 8 else { return false }
+
+        let englishMarkers: Set<String> = [
+            "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "can't",
+            "come", "do", "don't", "for", "from", "get", "go", "got", "had", "has",
+            "have", "he", "her", "here", "him", "his", "i", "i'm", "if", "in", "is",
+            "it", "it's", "let", "like", "me", "my", "no", "not", "now", "of", "on",
+            "one", "out", "run", "say", "she", "so", "that", "the", "then", "there",
+            "they", "this", "to", "up", "was", "we", "what", "when", "with", "yeah",
+            "you", "your"
+        ]
+        let markerHits = words.filter { englishMarkers.contains($0) }.count
+        let hitRatio = Double(markerHits) / Double(words.count)
+        return markerHits >= 3 && hitRatio >= 0.08
     }
 
     private func loadOrComputeTransliteration(match: TrackMatch, lyrics: LRCLyrics) {
@@ -298,17 +379,20 @@ final class LyricsSyncEngine: ObservableObject {
         if !lyrics.lines.isEmpty, let cachedLines = cached?.translatedLines, cachedLines.count == lyrics.lines.count {
             let lines = zip(lyrics.lines, cachedLines).map { LRCLine(time: $0.0.time, text: $0.1) }
             translatedLyrics = LRCLyrics(lines: lines, plain: nil)
+            localizationStatusText = "Loaded cached translation."
             refreshIfShowingTranslated()
             return
         }
         if lyrics.lines.isEmpty, let cachedPlain = cached?.translatedPlain {
             translatedLyrics = LRCLyrics(lines: [], plain: cachedPlain)
+            localizationStatusText = "Loaded cached translation."
             refreshIfShowingTranslated()
             return
         }
 
         let trackKey = "\(match.trackName)|\(match.artistName)"
         isTranslating = true
+        localizationStatusText = "Translating…"
         translationTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -324,11 +408,13 @@ final class LyricsSyncEngine: ObservableObject {
                     self.translatedLyrics = LRCLyrics(lines: [], plain: translated.first)
                     self.localizationCache.setTranslated(lines: nil, plain: translated.first, track: match.trackName, artist: match.artistName)
                 }
+                self.localizationStatusText = "Translation ready."
                 self.refreshIfShowingTranslated()
             } catch {
                 // A skipped song's cancelled request must not touch the new song's state.
                 guard !Task.isCancelled, self.currentTrackKey == trackKey else { return }
                 TimingLogger.log("translation_failed track=\"\(match.trackName)\" error=\"\(error.localizedDescription)\"")
+                self.localizationStatusText = "Translation failed: \(error.localizedDescription)"
             }
             self.isTranslating = false
             self.translationTask = nil
@@ -369,7 +455,7 @@ final class LyricsSyncEngine: ObservableObject {
 
     private func updateDisplayedLyrics(match: TrackMatch) {
         guard let baseLyrics = currentLyrics else { return }
-        let position = match.currentPlaybackPosition()
+        let position = match.currentPlaybackPosition() + syncOffset
 
         if displayMode == .combined {
             let top = lineText(from: transliteratedLyrics, position: position)
@@ -425,7 +511,7 @@ final class LyricsSyncEngine: ObservableObject {
         }
     }
 
-    private func tick() {
+    func tick() {
         keepAlive?.ensureRunning()
 
         guard let match = currentMatch else { return }
@@ -435,7 +521,10 @@ final class LyricsSyncEngine: ObservableObject {
             // duration, or the song genuinely just runs long) — fall back to
             // normal cadence rather than burst-polling forever.
             stopBurstPolling()
-        } else if !isBurstPolling, !isPaused, let remaining = match.remainingSeconds(), remaining <= burstPollThreshold {
+        } else if !isBurstPolling, !isPaused, let remaining = match.remainingSeconds(),
+                  (0...burstPollThreshold).contains(remaining) {
+            // Not once past the end: a wrong or zero duration would restart
+            // the burst forever and exhaust GitHub's hourly request limit.
             startBurstPolling()
         }
 

@@ -22,6 +22,10 @@ struct TrackMatch: Codable, Equatable {
     /// sync engine detect an approaching track change and poll faster right
     /// before it happens, instead of waiting for the normal cadence.
     let durationSeconds: Double?
+    /// True when the relay read a real, timestamped position from the player.
+    /// Missing/false means elapsedSeconds is only a guess, so it shouldn't
+    /// override a position the app is already tracking.
+    var positionIsExact: Bool?
 
     enum CodingKeys: String, CodingKey {
         case trackName = "track"
@@ -29,6 +33,7 @@ struct TrackMatch: Codable, Equatable {
         case elapsedSeconds
         case matchedAt = "updatedAt"
         case durationSeconds = "duration"
+        case positionIsExact
     }
 
     func currentPlaybackPosition(now: Date = Date()) -> Double {
