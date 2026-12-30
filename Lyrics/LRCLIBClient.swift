@@ -41,7 +41,8 @@ final class LRCLIBClient {
 
     /// Pass the duration when known: LRCLIB often has several recordings of a
     /// song (radio edit, extended, live) whose line timings differ, and picks
-    /// one within ~2s of it. Falls back to any recording if none matches.
+    /// one within ~2s of it. If that has no timings, looks for the same song
+    /// under a longer artist credit, then falls back to any recording.
     func fetchLyrics(trackName: String, artistName: String, duration: TimeInterval? = nil) async throws -> LRCLyrics {
         let durationSeconds = duration.flatMap { $0 > 0 ? Int($0.rounded()) : nil }
         let cacheKey = "\(artistName.lowercased())::\(trackName.lowercased())::\(durationSeconds ?? 0)"
@@ -52,6 +53,9 @@ final class LRCLIBClient {
            let matched = try? await requestLyrics(trackName: trackName, artistName: artistName, duration: durationSeconds),
            !matched.lines.isEmpty {
             lyrics = matched
+        } else if let duration, durationSeconds != nil,
+                  let found = try? await searchSyncedLyrics(trackName: trackName, artistName: artistName, duration: duration) {
+            lyrics = found
         } else {
             lyrics = try await requestLyrics(trackName: trackName, artistName: artistName, duration: nil)
         }
@@ -80,6 +84,50 @@ final class LRCLIBClient {
 
         let decoded = try JSONDecoder().decode(LRCLIBResponse.self, from: data)
         return Self.parse(decoded)
+    }
+
+    /// Players often report one artist ("Pritam") where LRCLIB's timed entry
+    /// credits several ("Irshad Kamil; Mohit Chauhan; Pritam"), which the
+    /// exact lookup misses. Title, artist and length must all agree, since a
+    /// wrong match would show another song's lyrics.
+    private func searchSyncedLyrics(trackName: String, artistName: String, duration: TimeInterval) async throws -> LRCLyrics? {
+        var components = URLComponents(string: "https://lrclib.net/api/search")!
+        components.queryItems = [URLQueryItem(name: "q", value: "\(Self.baseTitle(trackName)) \(artistName)")]
+        guard let url = components.url else { throw LRCLIBError.invalidResponse }
+        var request = URLRequest(url: url)
+        request.setValue("LyricsApp/1.0 (personal project)", forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw LRCLIBError.notFound }
+
+        let title = Self.baseTitle(trackName)
+        let artists = Self.artistNames(artistName)
+        func lengthError(_ result: LRCLIBResponse) -> TimeInterval {
+            abs((result.duration ?? .infinity) - duration)
+        }
+        return try JSONDecoder().decode([LRCLIBResponse].self, from: data)
+            .filter { result in
+                lengthError(result) <= 2
+                    && Self.baseTitle(result.trackName ?? "") == title
+                    && !artists.isDisjoint(with: Self.artistNames(result.artistName ?? ""))
+            }
+            .sorted { lengthError($0) < lengthError($1) }
+            .lazy
+            .map(Self.parse)
+            .first { !$0.lines.isEmpty }
+    }
+
+    /// Lowercased title without a trailing `(From "...")`, `[...]` or ` - ...`.
+    private static func baseTitle(_ title: String) -> String {
+        let base = title.replacingOccurrences(of: #"\s*([\(\[]| - ).*$"#, with: "", options: .regularExpression)
+        return (base.isEmpty ? title : base).lowercased().trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func artistNames(_ credit: String) -> Set<String> {
+        Set(credit.lowercased()
+            .components(separatedBy: CharacterSet(charactersIn: ",;&"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty })
     }
 
     private static func parse(_ response: LRCLIBResponse) -> LRCLyrics {
@@ -111,6 +159,7 @@ final class LRCLIBClient {
 private struct LRCLIBResponse: Codable {
     let trackName: String?
     let artistName: String?
+    let duration: Double?
     let plainLyrics: String?
     let syncedLyrics: String?
 }
