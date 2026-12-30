@@ -28,6 +28,15 @@ struct ContentView: View {
             }
             .pickerStyle(.segmented)
 
+            Stepper(value: $syncEngine.syncOffset, in: LyricsSyncEngine.syncOffsetRange, step: 0.25) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Lyrics timing: \(syncOffsetLabel)")
+                    Text("Tap + if lyrics are late, − if they're early.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             if (syncEngine.displayMode == .translated || syncEngine.displayMode == .combined) && syncEngine.isTranslating {
                 HStack(spacing: 6) {
                     ProgressView()
@@ -35,6 +44,13 @@ struct ContentView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+            }
+
+            if shouldShowLocalizationStatus, let localizationStatus = syncEngine.localizationStatusText {
+                Text(localizationStatus)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -79,6 +95,18 @@ struct ContentView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
+    }
+
+    private var syncOffsetLabel: String {
+        let offset = syncEngine.syncOffset
+        guard offset != 0 else { return "normal" }
+        return String(format: "%.2fs %@", abs(offset), offset > 0 ? "earlier" : "later")
+    }
+
+    private var shouldShowLocalizationStatus: Bool {
+        syncEngine.displayMode == .translated
+            || syncEngine.displayMode == .combined
+            || syncEngine.isEnglishDetected
     }
 }
 

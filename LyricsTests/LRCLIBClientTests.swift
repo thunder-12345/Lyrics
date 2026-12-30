@@ -84,6 +84,58 @@ final class LRCLIBClientTests: XCTestCase {
         XCTAssertEqual(callCount, 1, "Second fetch with same track/artist (any case) should hit the cache, not the network")
     }
 
+    func testRequestsTheRecordingMatchingTheDuration() async throws {
+        let json = #"{"plainLyrics":null,"syncedLyrics":"[00:01.00]Line"}"#
+        URLProtocolStub.requestHandler = { _ in (200, Data(json.utf8)) }
+        let client = LRCLIBClient(session: URLProtocolStub.makeSession())
+
+        _ = try await client.fetchLyrics(trackName: "Song", artistName: "Artist", duration: 194.653)
+
+        XCTAssertTrue(URLProtocolStub.lastRequest?.url?.query?.contains("duration=195") == true)
+    }
+
+    func testFallsBackToAnyRecordingWhenNoneMatchesTheDuration() async throws {
+        let json = #"{"plainLyrics":null,"syncedLyrics":"[00:01.00]Line"}"#
+        URLProtocolStub.requestHandler = { request in
+            request.url?.query?.contains("duration=") == true ? (404, Data()) : (200, Data(json.utf8))
+        }
+        let client = LRCLIBClient(session: URLProtocolStub.makeSession())
+
+        let lyrics = try await client.fetchLyrics(trackName: "Song", artistName: "Artist", duration: 500)
+
+        XCTAssertEqual(lyrics.lines, [LRCLine(time: 1, text: "Line")])
+    }
+
+    private func fetchWithSearchResults(_ results: String) async throws -> LRCLyrics {
+        URLProtocolStub.requestHandler = { request in
+            request.url?.path == "/api/search"
+                ? (200, Data(results.utf8))
+                : (200, Data(#"{"plainLyrics":"untimed","syncedLyrics":null}"#.utf8))
+        }
+        return try await LRCLIBClient(session: URLProtocolStub.makeSession())
+            .fetchLyrics(trackName: #"Tum Se Hi (From "Jab We Met")"#, artistName: "Pritam", duration: 321.4)
+    }
+
+    func testFindsTimedLyricsFiledUnderALongerArtistCredit() async throws {
+        let lyrics = try await fetchWithSearchResults(#"""
+        [{"trackName":"Tum Se Hi","artistName":"Pritam","duration":321,"syncedLyrics":null},
+         {"trackName":"Tum Se Hi","artistName":"Irshad Kamil; Mohit Chauhan; Pritam","duration":321,"syncedLyrics":"[00:01.00]Line"}]
+        """#)
+
+        XCTAssertEqual(lyrics.lines, [LRCLine(time: 1, text: "Line")])
+    }
+
+    func testSearchRejectsOtherSongsArtistsAndLengths() async throws {
+        let lyrics = try await fetchWithSearchResults(#"""
+        [{"trackName":"Tum Hi Ho","artistName":"Pritam","duration":321,"syncedLyrics":"[00:01.00]Wrong song"},
+         {"trackName":"Tum Se Hi","artistName":"Someone Else","duration":321,"syncedLyrics":"[00:01.00]Wrong artist"},
+         {"trackName":"Tum Se Hi","artistName":"Pritam","duration":294,"syncedLyrics":"[00:01.00]Wrong length"}]
+        """#)
+
+        XCTAssertTrue(lyrics.lines.isEmpty)
+        XCTAssertEqual(lyrics.plain, "untimed")
+    }
+
     func testSendsTrackAndArtistAsQueryParameters() async throws {
         let json = """
         {"trackName":"Song","artistName":"Artist","plainLyrics":null,"syncedLyrics":null}
