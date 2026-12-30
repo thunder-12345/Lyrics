@@ -4,6 +4,7 @@ import UIKit
 struct ContentView: View {
     @ObservedObject var syncEngine: LyricsSyncEngine
     let keepAlive: SilentAudioKeepAlive
+    @State private var showingDiagnostics = false
 
     var body: some View {
         VStack(spacing: 24) {
@@ -58,8 +59,12 @@ struct ContentView: View {
             }
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button("Diagnostics") { showingDiagnostics = true }
+                .font(.footnote)
         }
         .padding()
+        .sheet(isPresented: $showingDiagnostics) { DiagnosticsView() }
         .onAppear {
             // The unit test target hosts inside this app (required for
             // `@testable import` of an application target) and launches it

@@ -66,8 +66,8 @@ Music app (Mac)
 ### 2. Secrets for the iOS app
 
 Copy `Lyrics/Secrets.xcconfig.example` to `Lyrics/Secrets.xcconfig` and fill in
-`GITHUB_TOKEN`, `NOW_PLAYING_GIST_ID` and `DEVELOPMENT_TEAM` (your Apple
-Developer Team ID, used for signing). Do not commit `Secrets.xcconfig`.
+`GITHUB_TOKEN`, `NOW_PLAYING_GIST_ID`, `DEVELOPMENT_TEAM` (your Apple
+Developer Team ID, used for signing) and `APP_BUNDLE_ID` (any ID unique to you). Do not commit `Secrets.xcconfig`.
 
 `GEMINI_API_KEY` is optional and only needed for the Translated display mode
 (see below). Get a free key at https://aistudio.google.com/apikey (no card
@@ -99,8 +99,8 @@ The relay logs timing to `/tmp/lyrics_nowplaying_timing.log`.
    generated `Lyrics.xcodeproj` in Xcode. The `.xcodeproj` is not committed,
    so if you change target or capability config, edit `project.yml` and
    regenerate instead of editing the `.xcodeproj` by hand.
-2. Set `bundleIdPrefix` in `project.yml` to your own value (a bundle ID that
-   is already registered by someone else will fail to sign), and regenerate.
+2. Set `APP_BUNDLE_ID` in `Secrets.xcconfig` to your own value (a bundle ID
+   that is already registered by someone else will fail to sign).
    Your team comes from `DEVELOPMENT_TEAM` in `Secrets.xcconfig`; check it
    under **Signing & Capabilities** for the `Lyrics` and `LyricsWidget`
    targets.

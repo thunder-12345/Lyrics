@@ -1,6 +1,6 @@
 name: Lyrics
 options:
-  bundleIdPrefix: com.jayant
+  bundleIdPrefix: com.example
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -40,7 +40,7 @@ targets:
         GeminiAPIKey: $(GEMINI_API_KEY)
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.jayant.lyrics
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID)
         TARGETED_DEVICE_FAMILY: "1"
     dependencies:
       - target: LyricsWidget
@@ -58,7 +58,7 @@ targets:
       - target: Lyrics
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.jayant.lyrics.tests
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).tests
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: true
 
@@ -76,6 +76,6 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.jayant.lyrics.widget
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).widget
         TARGETED_DEVICE_FAMILY: "1"
         SKIP_INSTALL: true

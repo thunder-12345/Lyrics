@@ -326,7 +326,9 @@ final class LyricsSyncEngine: ObservableObject {
                 }
                 self.refreshIfShowingTranslated()
             } catch {
-                TimingLogger.log("translation_failed error=\"\(error.localizedDescription)\"")
+                // A skipped song's cancelled request must not touch the new song's state.
+                guard !Task.isCancelled, self.currentTrackKey == trackKey else { return }
+                TimingLogger.log("translation_failed track=\"\(match.trackName)\" error=\"\(error.localizedDescription)\"")
             }
             self.isTranslating = false
             self.translationTask = nil
