@@ -8,6 +8,17 @@ final class LyricsSyncEngineTests: XCTestCase {
 
     private var tempDir: URL!
     private var engine: LyricsSyncEngine!
+    private var clock: Clock!
+
+    /// Only moves when a test moves it, so a slow machine can't make a song
+    /// play on (or end) between two lines of a test.
+    private final class Clock {
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        func advance(by seconds: TimeInterval) {
+            now += seconds
+        }
+    }
 
     private final class Counter {
         var value = 0
@@ -20,17 +31,21 @@ final class LyricsSyncEngineTests: XCTestCase {
         tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         URLProtocolStub.requestHandler = { _ in (404, Data()) }
         let session = URLProtocolStub.makeSession()
+        let clock = Clock()
+        self.clock = clock
         engine = LyricsSyncEngine(
             lrclib: LRCLIBClient(session: session),
             lyricsOvh: LyricsOvhClient(session: session),
             localizationCache: LyricsLocalizationCache(directory: tempDir),
-            translator: GeminiTranslationClient(session: session, apiKeyProvider: { "test-key" })
+            translator: GeminiTranslationClient(session: session, apiKeyProvider: { "test-key" }),
+            now: { clock.now }
         )
     }
 
     override func tearDown() {
         engine.stop()
         engine = nil
+        clock = nil
         URLProtocolStub.requestHandler = nil
         URLProtocolStub.lastRequest = nil
         URLProtocolStub.lastRequestBody = nil
@@ -45,7 +60,7 @@ final class LyricsSyncEngineTests: XCTestCase {
         _ name: String = "Song",
         artist: String = "Artist",
         elapsed: Double = 0,
-        playingSince: Date = Date(),
+        playingSince: Date? = nil,
         duration: Double? = 200,
         exact: Bool? = nil
     ) -> TrackMatch {
@@ -53,13 +68,15 @@ final class LyricsSyncEngineTests: XCTestCase {
             trackName: name,
             artistName: artist,
             elapsedSeconds: elapsed,
-            matchedAt: playingSince,
+            matchedAt: playingSince ?? clock.now,
             durationSeconds: duration,
             positionIsExact: exact
         )
     }
 
-    private func waitUntil(timeout: TimeInterval = 2, _ condition: () -> Bool) async {
+    /// Returns as soon as the condition holds. The long limit only matters when
+    /// something is broken: GitHub's machines have taken over 20s to do this work.
+    private func waitUntil(timeout: TimeInterval = 60, _ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline {
             try? await Task.sleep(nanoseconds: 20_000_000)
@@ -122,7 +139,7 @@ final class LyricsSyncEngineTests: XCTestCase {
     }
 
     func testResumeReanchorsFromFrozenPositionNotTheUnreliableFreshReading() {
-        engine.handleFetchedTrack(track(elapsed: 100, playingSince: Date().addingTimeInterval(-5)))
+        engine.handleFetchedTrack(track(elapsed: 100, playingSince: clock.now.addingTimeInterval(-5)))
         engine.handleFetchedTrack(nil)
 
         // MediaRemote reads elapsedTime as 0 right at the resume boundary.
@@ -131,8 +148,8 @@ final class LyricsSyncEngineTests: XCTestCase {
         let resumed = engine.currentMatch
         XCTAssertFalse(engine.isPaused)
         XCTAssertNotNil(resumed)
-        XCTAssertEqual(resumed?.elapsedSeconds ?? 0, 105, accuracy: 1.0)
-        XCTAssertEqual(resumed?.currentPlaybackPosition() ?? 0, 105, accuracy: 1.0)
+        XCTAssertEqual(resumed?.elapsedSeconds ?? 0, 105, accuracy: 0.001)
+        XCTAssertEqual(resumed?.currentPlaybackPosition(now: clock.now) ?? 0, 105, accuracy: 0.001)
     }
 
     func testResumeOfSameTrackDoesNotRefetchLyrics() async {
@@ -154,33 +171,34 @@ final class LyricsSyncEngineTests: XCTestCase {
     }
 
     func testPausedPositionIsFrozenSoLongPausesDoNotAdvanceIt() {
-        engine.handleFetchedTrack(track(elapsed: 50, playingSince: Date()))
+        engine.handleFetchedTrack(track(elapsed: 50, playingSince: clock.now))
         engine.handleFetchedTrack(nil)
+        clock.advance(by: 600)
 
         engine.handleFetchedTrack(track(elapsed: 0))
 
         // Position was ~50 when paused; resume counts forward from there,
         // regardless of how much wall-clock time the pause lasted.
-        XCTAssertEqual(engine.currentMatch?.elapsedSeconds ?? 0, 50, accuracy: 1.0)
+        XCTAssertEqual(engine.currentMatch?.elapsedSeconds ?? 0, 50, accuracy: 0.001)
     }
 
     // MARK: - Exact positions from the relay
 
     func testNewerExactPositionCorrectsAPlayingTrack() {
-        let start = Date().addingTimeInterval(-20)
+        let start = clock.now.addingTimeInterval(-20)
         engine.handleFetchedTrack(track(elapsed: 0, playingSince: start, exact: true))
 
-        let afterSeek = track(elapsed: 90, playingSince: Date(), exact: true)
+        let afterSeek = track(elapsed: 90, playingSince: clock.now, exact: true)
         engine.handleFetchedTrack(afterSeek)
 
         XCTAssertEqual(engine.currentMatch, afterSeek)
     }
 
     func testOlderExactPositionIsIgnored() {
-        let current = track(elapsed: 90, playingSince: Date(), exact: true)
+        let current = track(elapsed: 90, playingSince: clock.now, exact: true)
         engine.handleFetchedTrack(current)
 
-        engine.handleFetchedTrack(track(elapsed: 0, playingSince: Date().addingTimeInterval(-20), exact: true))
+        engine.handleFetchedTrack(track(elapsed: 0, playingSince: clock.now.addingTimeInterval(-20), exact: true))
 
         XCTAssertEqual(engine.currentMatch, current)
     }
@@ -188,13 +206,13 @@ final class LyricsSyncEngineTests: XCTestCase {
     func testResumeUsesExactPositionInsteadOfTheLateFrozenOne() {
         // The pause is only confirmed ~5s late, so the frozen position is
         // ahead of where the song really stopped.
-        engine.handleFetchedTrack(track(elapsed: 100, playingSince: Date().addingTimeInterval(-6), exact: true))
+        engine.handleFetchedTrack(track(elapsed: 100, playingSince: clock.now.addingTimeInterval(-6), exact: true))
         engine.handleFetchedTrack(nil)
 
-        engine.handleFetchedTrack(track(elapsed: 100, playingSince: Date(), exact: true))
+        engine.handleFetchedTrack(track(elapsed: 100, playingSince: clock.now, exact: true))
 
         XCTAssertFalse(engine.isPaused)
-        XCTAssertEqual(engine.currentMatch?.currentPlaybackPosition() ?? 0, 100, accuracy: 0.5)
+        XCTAssertEqual(engine.currentMatch?.currentPlaybackPosition(now: clock.now) ?? 0, 100, accuracy: 0.001)
     }
 
     func testSyncOffsetShiftsLyricsAndPersists() async {
@@ -281,8 +299,11 @@ final class LyricsSyncEngineTests: XCTestCase {
     func testTickAdvancesToTheLaterLineAsTimePasses() async {
         URLProtocolStub.requestHandler = { _ in (200, self.syncedLyricsJSON()) }
 
-        engine.handleFetchedTrack(track(elapsed: 12))
+        engine.handleFetchedTrack(track(elapsed: 5))
         await waitUntil { !engine.currentLine.isEmpty }
+        XCTAssertEqual(engine.currentLine, "I got the first line right here")
+
+        clock.advance(by: 7)
         engine.tick()
 
         XCTAssertEqual(engine.currentLine, "And the second line is coming now")

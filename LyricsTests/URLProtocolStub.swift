@@ -20,9 +20,17 @@ final class URLProtocolStub: URLProtocol {
     /// one place so tests always find the body here.
     static var lastRequestBody: Data?
 
+    /// Marks which `makeSession()` call a request came from. An engine test can
+    /// end while its lyrics fetch is still running; without this, that fetch
+    /// would delay the next test and be answered by the next test's handler.
+    private static let sessionIDHeader = "X-Stub-Session"
+    private static var currentSessionID = ""
+
     static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [URLProtocolStub.self]
+        currentSessionID = UUID().uuidString
+        config.httpAdditionalHeaders = [sessionIDHeader: currentSessionID]
         return URLSession(configuration: config)
     }
 
@@ -30,6 +38,11 @@ final class URLProtocolStub: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        guard request.value(forHTTPHeaderField: Self.sessionIDHeader) == Self.currentSessionID else {
+            client?.urlProtocol(self, didFailWithError: StubError())
+            return
+        }
+
         URLProtocolStub.lastRequest = request
         URLProtocolStub.lastRequestBody = Self.extractBody(from: request)
 
