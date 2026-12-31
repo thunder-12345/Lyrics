@@ -51,17 +51,21 @@ final class LyricsSyncEngine: ObservableObject {
     private let liveActivity = LiveActivityController()
     private let localizationCache: LyricsLocalizationCache
     private let translator: GeminiTranslationClient
+    /// The clock playback positions are measured against; tests pass their own.
+    private let now: () -> Date
 
     init(
         lrclib: LRCLIBClient = LRCLIBClient(),
         lyricsOvh: LyricsOvhClient = LyricsOvhClient(),
         localizationCache: LyricsLocalizationCache = LyricsLocalizationCache(),
-        translator: GeminiTranslationClient = GeminiTranslationClient()
+        translator: GeminiTranslationClient = GeminiTranslationClient(),
+        now: @escaping () -> Date = { Date() }
     ) {
         self.lrclib = lrclib
         self.lyricsOvh = lyricsOvh
         self.localizationCache = localizationCache
         self.translator = translator
+        self.now = now
     }
 
     private var tickTimer: Timer?
@@ -132,7 +136,7 @@ final class LyricsSyncEngine: ObservableObject {
     private func startBurstPolling() {
         guard !isBurstPolling else { return }
         isBurstPolling = true
-        burstPollDeadline = Date().addingTimeInterval(burstPollSafetyWindow)
+        burstPollDeadline = now().addingTimeInterval(burstPollSafetyWindow)
         schedulePollTimer(interval: burstPollInterval)
     }
 
@@ -169,7 +173,7 @@ final class LyricsSyncEngine: ObservableObject {
             if !isPaused {
                 // Just confirmed paused -- freeze the position here rather
                 // than trusting elapsedSeconds on the resume fetch later.
-                pausedAtPosition = currentMatch?.currentPlaybackPosition()
+                pausedAtPosition = currentMatch?.currentPlaybackPosition(now: now())
             }
             isPaused = true
             statusText = "Nothing playing on the Mac right now…"
@@ -184,7 +188,7 @@ final class LyricsSyncEngine: ObservableObject {
             // pause, buffering), so follow any newer reading. Older ones are
             // stale or out-of-order responses.
             if let current = currentMatch, fetched.matchedAt > current.matchedAt {
-                TimingLogger.log("position_corrected by=\(String(format: "%.3f", fetched.currentPlaybackPosition() - current.currentPlaybackPosition()))")
+                TimingLogger.log("position_corrected by=\(String(format: "%.3f", fetched.currentPlaybackPosition(now: now()) - current.currentPlaybackPosition(now: now())))")
                 currentMatch = fetched
             }
             pausedAtPosition = nil
@@ -208,7 +212,7 @@ final class LyricsSyncEngine: ObservableObject {
                 trackName: fetched.trackName,
                 artistName: fetched.artistName,
                 elapsedSeconds: pausedAtPosition ?? fetched.elapsedSeconds,
-                matchedAt: Date(),
+                matchedAt: now(),
                 durationSeconds: fetched.durationSeconds
             )
             pausedAtPosition = nil
@@ -455,7 +459,7 @@ final class LyricsSyncEngine: ObservableObject {
 
     private func updateDisplayedLyrics(match: TrackMatch) {
         guard let baseLyrics = currentLyrics else { return }
-        let position = match.currentPlaybackPosition() + syncOffset
+        let position = match.currentPlaybackPosition(now: now()) + syncOffset
 
         if displayMode == .combined {
             let top = lineText(from: transliteratedLyrics, position: position)
@@ -516,12 +520,12 @@ final class LyricsSyncEngine: ObservableObject {
 
         guard let match = currentMatch else { return }
 
-        if isBurstPolling, let deadline = burstPollDeadline, Date() >= deadline {
+        if isBurstPolling, let deadline = burstPollDeadline, now() >= deadline {
             // Expected track change never showed up in time (stale/wrong
             // duration, or the song genuinely just runs long) — fall back to
             // normal cadence rather than burst-polling forever.
             stopBurstPolling()
-        } else if !isBurstPolling, !isPaused, let remaining = match.remainingSeconds(),
+        } else if !isBurstPolling, !isPaused, let remaining = match.remainingSeconds(now: now()),
                   (0...burstPollThreshold).contains(remaining) {
             // Not once past the end: a wrong or zero duration would restart
             // the burst forever and exhaust GitHub's hourly request limit.
