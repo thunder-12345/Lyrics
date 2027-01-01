@@ -23,18 +23,27 @@ extension NowPlayingGistError: LocalizedError {
 /// caches for 5 minutes — far too stale here — and even the API endpoint
 /// caches for 60s without busting.
 final class NowPlayingGistClient {
-    private let session = URLSession.shared
+    private let session: URLSession
+    private let configValue: (String) throws -> String
     private let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
     }()
 
+    init(
+        session: URLSession = .shared,
+        configValue: @escaping (String) throws -> String = { try AppConfig.value(for: $0) }
+    ) {
+        self.session = session
+        self.configValue = configValue
+    }
+
     /// Returns nil when nothing is currently playing (the relay script
     /// writes empty track/artist strings in that case), not just on error.
     func fetchCurrentTrack() async throws -> TrackMatch? {
-        let gistID = try AppConfig.value(for: "NowPlayingGistID")
-        let token = try AppConfig.value(for: "GitHubToken")
+        let gistID = try configValue("NowPlayingGistID")
+        let token = try configValue("GitHubToken")
         let fetchStartedAt = Date()
         var components = URLComponents(string: "https://api.github.com/gists/\(gistID)")!
         components.queryItems = [URLQueryItem(name: "_", value: String(Date().timeIntervalSince1970))]

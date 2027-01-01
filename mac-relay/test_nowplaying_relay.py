@@ -1,8 +1,12 @@
+import io
 import json
 import unittest
+import urllib.error
 from datetime import datetime
+from unittest import mock
 
-from nowplaying_relay import Reading, Relay, gist_content, parse_reading
+import demo
+from nowplaying_relay import Reading, Relay, gist_content, gist_publisher, parse_reading, read_now_playing
 
 
 def info(**overrides):
@@ -101,6 +105,51 @@ class RelayTests(unittest.TestCase):
         self.relay.step(playing(0, at=0, exact=False), 0)
         self.relay.step(playing(0, at=60, exact=False), 60)
         self.assertEqual(self.reasons(), ["start"])
+
+
+class PublisherTests(unittest.TestCase):
+    def publish(self, reading=None, **urlopen):
+        with mock.patch("nowplaying_relay.log"), \
+                mock.patch("nowplaying_relay.urllib.request.urlopen", **urlopen) as self.urlopen:
+            return gist_publisher("gist123", "secret")(reading, "start")
+
+    def response(self, status):
+        response = mock.MagicMock(status=status)
+        response.__enter__.return_value = response
+        return response
+
+    def test_writes_the_track_to_the_gist(self):
+        self.assertTrue(self.publish(playing(5, at=1000), return_value=self.response(200)))
+        request = self.urlopen.call_args[0][0]
+        self.assertEqual((request.get_method(), request.full_url), ("PATCH", "https://api.github.com/gists/gist123"))
+        self.assertEqual(request.get_header("Authorization"), "token secret")
+        content = json.loads(json.loads(request.data)["files"]["nowplaying.json"]["content"])
+        self.assertEqual((content["track"], content["elapsedSeconds"]), ("Song", 5))
+
+    def test_failures_are_reported_instead_of_raised(self):
+        rejected = urllib.error.HTTPError("url", 403, "rate limited", {}, io.BytesIO())
+        for error in (rejected, urllib.error.URLError("offline"), TimeoutError()):
+            self.assertFalse(self.publish(playing(5, at=1000), side_effect=error))
+
+
+class HelperTests(unittest.TestCase):
+    def read(self, output):
+        with mock.patch("nowplaying_relay.subprocess.run", return_value=mock.Mock(stdout=output)):
+            return read_now_playing(["helper"])
+
+    def test_reads_the_helper_output(self):
+        self.assertEqual(self.read(json.dumps(info()).encode()).key, ("Song", "Artist"))
+
+    def test_bad_helper_output_counts_as_not_playing(self):
+        for output in (b"", b"not json", b"null"):
+            self.assertIsNone(self.read(output))
+
+
+class DemoTests(unittest.TestCase):
+    def test_demo_session_publishes_only_real_changes(self):
+        writes = demo.run(show=lambda _: None)
+        self.assertEqual([(second, reason) for second, reason, _ in writes],
+                         [(0, "start"), (30, "drift"), (47, "drift"), (60, "state"), (85, "state"), (100, "state")])
 
 
 if __name__ == "__main__":

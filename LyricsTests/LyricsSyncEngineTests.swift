@@ -333,4 +333,86 @@ final class LyricsSyncEngineTests: XCTestCase {
         XCTAssertTrue(engine.statusText.contains("no lyrics found"))
         XCTAssertEqual(engine.currentLine, "")
     }
+
+    // MARK: - Skipping songs
+
+    func testLyricsArrivingAfterASkipAreNotShownOnTheNewSong() async {
+        URLProtocolStub.requestHandler = { request in
+            let isSkippedSong = request.url?.query?.contains("Skipped") == true
+            return isSkippedSong ? (200, self.syncedLyricsJSON()) : (404, Data())
+        }
+
+        engine.handleFetchedTrack(track("Skipped", elapsed: 5))
+        engine.handleFetchedTrack(track("Current", elapsed: 5))
+        await waitUntil { engine.statusText.contains("no lyrics found") }
+        // Give a late response for the skipped song time to land.
+        try? await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(engine.currentLine, "")
+        XCTAssertEqual(engine.statusText, "Matched Current, but no lyrics found anywhere.")
+    }
+
+    // MARK: - Display modes
+
+    /// Serves Russian lyrics, and Gemini translations of them.
+    private func stubRussianSong() {
+        URLProtocolStub.requestHandler = { request in
+            if request.url?.host == "lrclib.net" {
+                return (200, Data(#"{"syncedLyrics":"[00:01.00]Привет мой дорогой друг\n[00:10.00]Как твои дела сегодня"}"#.utf8))
+            }
+            let reply = #"{"candidates":[{"content":{"parts":[{"text":"[\"Hello my dear friend\",\"How are you today\"]"}]}}]}"#
+            return (200, Data(reply.utf8))
+        }
+    }
+
+    func testEnglishSongsSwitchBackToOriginal() async {
+        URLProtocolStub.requestHandler = { _ in (200, self.syncedLyricsJSON()) }
+        engine.displayMode = .translated
+
+        engine.handleFetchedTrack(track(elapsed: 5))
+        await waitUntil { engine.isEnglishDetected }
+
+        XCTAssertTrue(engine.isEnglishDetected)
+        XCTAssertEqual(engine.displayMode, .original)
+    }
+
+    func testTransliteratedModeRomanizesTheCurrentLine() async {
+        stubRussianSong()
+        engine.displayMode = .transliterated
+
+        engine.handleFetchedTrack(track(elapsed: 5))
+        await waitUntil { !engine.currentLine.isEmpty }
+
+        XCTAssertEqual(engine.currentLine, "Privet moj dorogoj drug")
+        XCTAssertFalse(engine.isEnglishDetected)
+    }
+
+    func testTranslatedModeKeepsLineTiming() async {
+        stubRussianSong()
+        engine.displayMode = .translated
+
+        engine.handleFetchedTrack(track(elapsed: 5))
+        await waitUntil { engine.currentLine == "Hello my dear friend" }
+        XCTAssertEqual(engine.currentLine, "Hello my dear friend")
+
+        clock.advance(by: 7)
+        engine.tick()
+        XCTAssertEqual(engine.currentLine, "How are you today")
+    }
+
+    func testFailedTranslationKeepsShowingTheOriginal() async {
+        URLProtocolStub.requestHandler = { request in
+            request.url?.host == "lrclib.net"
+                ? (200, Data(#"{"syncedLyrics":"[00:01.00]Привет мой дорогой друг"}"#.utf8))
+                : (400, Data())
+        }
+        engine.displayMode = .translated
+
+        engine.handleFetchedTrack(track(elapsed: 5))
+        await waitUntil { engine.localizationStatusText?.hasPrefix("Translation failed") == true }
+
+        XCTAssertEqual(engine.localizationStatusText?.hasPrefix("Translation failed"), true)
+        XCTAssertEqual(engine.currentLine, "Привет мой дорогой друг")
+        XCTAssertFalse(engine.isTranslating)
+    }
 }
