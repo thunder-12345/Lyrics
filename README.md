@@ -50,6 +50,34 @@ Music app (Mac)
    `LyricsWidget` extension renders it. iOS shows it on the CarPlay Dashboard
    on its own; the app never talks to CarPlay directly.
 
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the timing model, design decisions and failure handling.
+
+## Try the relay without a Mac or iPhone
+
+```bash
+python3 mac-relay/demo.py
+```
+
+This runs the real relay logic against a scripted listening session. It needs no gist, token or music app:
+
+```
+   0.00s  First Song starts
+   0.00s    -> gist write (start): First Song at 0s
+  30.00s  listener seeks ahead to 1:30
+  30.00s    -> gist write (drift): First Song at 90s
+  45.00s  paused for 2 seconds (too short to show as paused)
+  47.00s  resumed
+  47.00s    -> gist write (drift): First Song at 105s
+  60.00s  skipped to Second Song
+  60.00s    -> gist write (state): Second Song at 0s
+  80.00s  paused
+  85.00s    -> gist write (state): nothing playing
+ 100.00s  resumed
+ 100.00s    -> gist write (state): Second Song at 20s
+
+480 checks of the player, 6 gist writes
+```
+
 ## Project layout
 
 | Path | Purpose |
@@ -58,7 +86,8 @@ Music app (Mac)
 | `LyricsWidget/` | Widget extension that renders the Live Activity |
 | `Shared/` | Code shared by both targets (`TrackMatch`, activity attributes) |
 | `LyricsTests/` | Unit tests |
-| `mac-relay/` | Mac script and launchd plist example |
+| `mac-relay/` | Mac script, its demo and tests, and a launchd plist example |
+| `docs/` | Architecture notes |
 | `project.yml` | XcodeGen spec; the `.xcodeproj` is generated from it (not committed) |
 
 ## Setup
@@ -150,9 +179,9 @@ python3 -m unittest discover -s mac-relay
 ```
 
 `LyricsTests` covers everything that doesn't need a physical device or real
-network access: LRCLIB response parsing and synced-line lookup, the
+network access: gist reading, LRCLIB response parsing and synced-line lookup, the
 LRCLIB-to-Lyrics.ovh fallback, Gemini request/response handling, ICU
-transliteration, `TrackMatch` position math, and the on-disk localization cache.
+transliteration, display modes, skipping songs, `TrackMatch` position math, and the on-disk localization cache.
 Network clients take an injected `URLSession`, stubbed in tests via
 `URLProtocolStub`, so no live calls are made and no API quota is spent.
 

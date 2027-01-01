@@ -243,6 +243,9 @@ final class LyricsSyncEngine: ObservableObject {
         TimingLogger.log("track_detected track=\"\(fetched.trackName)\" artist=\"\(fetched.artistName)\" elapsed=\(String(format: "%.3f", fetched.elapsedSeconds))")
         liveActivity.start(trackName: fetched.trackName, artistName: fetched.artistName)
 
+        // Lyrics can arrive after the listener has skipped ahead; anything
+        // that isn't for the current song by then is dropped.
+        let trackKey = currentTrackKey
         Task {
             let lyricsStartedAt = Date()
             TimingLogger.log("lyrics_fetch_started track=\"\(fetched.trackName)\" artist=\"\(fetched.artistName)\"")
@@ -254,21 +257,28 @@ final class LyricsSyncEngine: ObservableObject {
                 )
                 if lyrics.lines.isEmpty && lyrics.plain == nil {
                     TimingLogger.log("lyrics_fetch_empty_fallback_started primary_ms=\(TimingLogger.elapsedMS(since: lyricsStartedAt))")
-                    currentLyrics = try await fetchFallbackLyrics(match: fetched)
+                    let fallback = try await fetchFallbackLyrics(match: fetched)
+                    guard currentTrackKey == trackKey else { return }
+                    currentLyrics = fallback
                 } else {
+                    guard currentTrackKey == trackKey else { return }
                     currentLyrics = lyrics
                 }
                 TimingLogger.log("lyrics_ready total_ms=\(TimingLogger.elapsedMS(since: lyricsStartedAt)) synced_lines=\(currentLyrics?.lines.count ?? 0)")
                 if let lyrics = currentLyrics { prepareLocalizations(match: fetched, lyrics: lyrics) }
                 pushCurrentLyrics()
             } catch {
+                guard currentTrackKey == trackKey else { return }
                 TimingLogger.log("lyrics_fetch_failed_fallback_started primary_ms=\(TimingLogger.elapsedMS(since: lyricsStartedAt)) error=\"\(error.localizedDescription)\"")
                 do {
-                    currentLyrics = try await fetchFallbackLyrics(match: fetched)
+                    let fallback = try await fetchFallbackLyrics(match: fetched)
+                    guard currentTrackKey == trackKey else { return }
+                    currentLyrics = fallback
                     TimingLogger.log("lyrics_ready_fallback total_ms=\(TimingLogger.elapsedMS(since: lyricsStartedAt))")
                     if let lyrics = currentLyrics { prepareLocalizations(match: fetched, lyrics: lyrics) }
                     pushCurrentLyrics()
                 } catch {
+                    guard currentTrackKey == trackKey else { return }
                     TimingLogger.log("lyrics_unavailable total_ms=\(TimingLogger.elapsedMS(since: lyricsStartedAt)) error=\"\(error.localizedDescription)\"")
                     statusText = "Matched \(fetched.trackName), but no lyrics found anywhere."
                 }
